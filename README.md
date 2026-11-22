@@ -238,6 +238,12 @@ DATABASE_URL="sua_string_de_conexao_postgresql_neon"
 ├── 📁 dashboard/
 │   ├── app.py              # produto (Streamlit), lê do Neon
 │   └── requirements.txt    # dependências só do dashboard (sem Spark/Prefect)
+├── 📁 MCP/                  # servidor MCP (ambiente virtual próprio)
+│   ├── banco.py
+│   ├── assistente.py
+│   ├── servidor.py
+│   ├── cliente_teste.py
+│   └── requirements.txt
 ├── 📁 src/
 │   ├── config.py           # credenciais (.env) e limiares do índice de risco
 │   ├── extract.py          # localidades, API Open-Meteo e leitura do bronze
@@ -358,6 +364,75 @@ O dashboard abre em `http://localhost:8501`.
 
 ---
 
+## 🤖 Servidor MCP
+
+Servidor **MCP** (Model Context Protocol) feito com **FastMCP** apontando para o **mesmo banco Neon da pipeline**. Ele permite que um app de IA consulte as tabelas de clima e risco urbano e responda perguntas em português: o modelo gera o SQL, o banco executa e o modelo explica o resultado.
+
+### Arquivos (`MCP/`)
+
+| Arquivo | Conteúdo |
+|---|---|
+| `banco.py` | `BancoNeon` (conexão **somente leitura**, `consultar`, `listar_tabelas`, `descrever_tabela`, `esquema_completo`) e `BancoComLimite` |
+| `assistente.py` | `AssistenteGPT` (`perguntar`, `gerar_sql`, `explicar_resultado`) |
+| `servidor.py` | Servidor FastMCP com as ferramentas `listar_tabelas`, `descrever_tabela`, `executar_select`, `perguntar_ao_banco` e `contar_linhas` |
+| `cliente_teste.py` | Teste pelo terminal: lista as ferramentas e faz uma pergunta ao banco |
+| `requirements.txt` | `fastmcp`, `openai`, `psycopg2-binary`, `python-dotenv` |
+
+### Chave de API gratuita (Groq)
+
+No lugar da OpenAI, usamos o **Groq**, que oferece chave gratuita e é compatível com a biblioteca `openai`. Basta informar o endereço do serviço no `base_url` ao criar o cliente:
+
+```python
+OpenAI(api_key=chave_api, base_url="https://api.groq.com/openai/v1")
+```
+
+O modelo usado é o `openai/gpt-oss-120b`, disponível no Groq. O endereço segue a [documentação oficial do Groq](https://console.groq.com/docs/openai).
+
+### Exercícios
+
+1. **Nova ferramenta:** `contar_linhas(tabela: str) -> int`. O nome da tabela é conferido contra a lista de tabelas reais antes de montar o SQL, porque nome de tabela não pode ir no `%s`.
+2. **Modelo configurável:** `os.getenv("MODELO", "gpt-6-luna")`. O modelo vem do `.env` e, sem a variável, o padrão é `gpt-6-luna`.
+3. **Herança:** `BancoComLimite(BancoNeon)` devolve no máximo 10 linhas em `consultar`. O servidor usa `BancoComLimite` no lugar de `BancoNeon`, e o resto continua igual (polimorfismo).
+
+### Como rodar
+
+```powershell
+cd MCP
+python -m venv .venv
+.\.venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+No `.env` da **raiz** do projeto (o `load_dotenv()` encontra o arquivo subindo as pastas):
+
+```env
+neondb="postgresql://...-pooler.../neondb?sslmode=require"   # mesmo banco da pipeline
+groq_resolveapp="sua_chave_do_groq"
+BASE_URL="https://api.groq.com/openai/v1"
+MODELO="openai/gpt-oss-120b"
+```
+
+Testes, dentro de `MCP` com o `.venv` ativo:
+
+```powershell
+python cliente_teste.py                  # pelo terminal
+fastmcp dev inspector servidor.py        # interface visual (MCP Inspector)
+```
+
+**Segurança:** a conexão é aberta com `readonly=True`. Chamar `executar_select` com `DELETE FROM dim_city` devolve `cannot execute DELETE in a read-only transaction`.
+
+### Exemplos testados
+
+| Pergunta | SQL gerado | Resposta |
+|---|---|---|
+| Quantas linhas tem a tabela dim_city? | `SELECT COUNT(*) ... FROM dim_city;` | A tabela tem 6 linhas. |
+| Qual a maior temperatura máxima e em qual cidade e dia? | `SELECT city, date, temperature_2m_max FROM forecast_daily ORDER BY temperature_2m_max DESC LIMIT 1` | 39,1 °C em Serra Talhada |
+| Qual a média de risco geral por região? | `... JOIN dim_city ... GROUP BY regiao` | Sertão com a maior média |
+
+> ⚠️ O modelo pode errar. Por exemplo, ele já filtrou `nivel_risco = 'Alto'` quando o valor no banco é `'alto'`. Por isso o `perguntar_ao_banco` devolve também o SQL gerado, para conferência.
+
+---
+
 ## 🛠️ Tecnologias Utilizadas
 
 | Tecnologia                | Finalidade                                                                        |
@@ -373,6 +448,7 @@ O dashboard abre em `http://localhost:8501`.
 | **python-dotenv**         | Leitura do `.env`, centralizada em `src/config.py`.                               |
 | **Streamlit / Altair**    | Dashboard interativo conectado ao Neon (gráficos em Vega-Lite).                   |
 | **GitHub Actions**        | Execução agendada da pipeline na nuvem (sábados às 9h).                           |
+| **FastMCP / OpenAI (Groq)** | Servidor MCP que consulta o Neon e usa um modelo de linguagem para responder em português. |
 
 ---
 

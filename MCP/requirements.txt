@@ -1,0 +1,4 @@
+fastmcp==4.2.3
+openai==3.57.0
+psycopg2-binary==2.9.13
+python-dotenv==1.2.3
