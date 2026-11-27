@@ -39,6 +39,7 @@ class Loading:
         "forecast_daily": ["city", "date"],
         "forecast_hourly": ["city", "time"],
         "urban_risk_daily": ["city", "date"],
+        "denuncias_regiao": ["regiao"],
     }
 
     def __init__(self):
@@ -135,6 +136,15 @@ class Loading:
                 nivel_risco         TEXT,
                 data_extracao       TIMESTAMP NOT NULL,
                 PRIMARY KEY (city, date)
+            )
+            """,
+            # resumo do RESOLVE-APP: denúncias abertas e em andamento agora, por região (cruza com dim_city.regiao)
+            """
+            CREATE TABLE IF NOT EXISTS denuncias_regiao (
+                regiao          TEXT PRIMARY KEY,
+                abertas         INTEGER NOT NULL,
+                em_andamento    INTEGER NOT NULL,
+                data_extracao   TIMESTAMP NOT NULL
             )
             """,
         ]

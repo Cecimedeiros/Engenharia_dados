@@ -74,7 +74,7 @@ RISCOS = {
     },
 }
 
-ORDEM_REGIOES = ["RMR", "Zona da Mata", "Agreste", "Sertão", "Fernando de Noronha"]
+ORDEM_REGIOES = ["RMR", "Zona da Mata", "Agreste", "Sertão", "Outra"]
 DIAS_SEMANA = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
 
 
@@ -163,6 +163,19 @@ def carregar() -> tuple[pd.DataFrame, pd.DataFrame]:
     return diario, horario
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def carregar_denuncias() -> pd.DataFrame:
+    """Denúncias abertas e em andamento por região (vazio se a pipeline ainda não trouxe o resumo)."""
+    engine = create_engine(config.DATABASE_URL)
+    try:
+        existe = pd.read_sql("SELECT to_regclass('public.denuncias_regiao') IS NOT NULL AS ok", engine)["ok"][0]
+        if not existe:
+            return pd.DataFrame(columns=["regiao", "abertas", "em_andamento", "data_extracao"])
+        return pd.read_sql("SELECT regiao, abertas, em_andamento, data_extracao FROM denuncias_regiao", engine)
+    finally:
+        engine.dispose()
+
+
 # ---------- cabeçalho e modo claro/escuro ----------
 
 _, col_tema = st.columns([5, 1])
@@ -228,10 +241,6 @@ div[data-testid="stDownloadButton"] button p {{ color: var(--text) !important; }
 .kpi-value {{ color: var(--text) !important; font-size: 1.75rem; font-weight: 800; line-height: 1.25; margin-top: 6px; }}
 .kpi-sub {{ color: var(--muted) !important; font-size: .82rem; margin-top: 4px; }}
 .badge {{ display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: .78rem; font-weight: 700; color: var(--text) !important; border: 1px solid; white-space: nowrap; }}
-.alerta {{ border-radius: 16px; padding: 18px 22px; margin: 6px 0 22px 0; border: 1px solid var(--border); border-left: 6px solid; background: var(--surface); }}
-.alerta-titulo {{ color: var(--text) !important; font-weight: 800; font-size: 1.05rem; margin: 0; }}
-.alerta p {{ color: var(--text2) !important; margin: 8px 0 0 0; font-size: .93rem; }}
-.alerta b {{ color: var(--text) !important; }}
 .rank {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }}
 .rank-item {{ background: var(--surface); border: 1px solid var(--border); border-left: 5px solid; border-radius: 14px; padding: 14px 16px; }}
 .rank-topo {{ display: flex; align-items: center; gap: 10px; }}
@@ -242,6 +251,9 @@ div[data-testid="stDownloadButton"] button p {{ color: var(--text) !important; }
 .tabela th {{ color: var(--text2) !important; text-align: right; font-weight: 700; padding: 8px 10px; border-bottom: 2px solid var(--border); background: var(--surface2); }}
 .tabela td {{ color: var(--text) !important; text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--border); }}
 .tabela th:first-child, .tabela td:first-child {{ text-align: left; }}
+.ranking th, .ranking td {{ text-align: left !important; vertical-align: top; }}
+.ranking td:first-child {{ width: 32px; color: var(--muted) !important; }}
+.ranking td.acao {{ color: var(--text2) !important; min-width: 220px; }}
 .tabela-wrap {{ background: var(--surface); border: 1px solid var(--border); border-radius: 14px; overflow-x: auto; }}
 .caminho {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }}
 .etapa {{ background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 6px 14px; font-size: .85rem; font-weight: 600; color: var(--text) !important; }}
@@ -344,25 +356,66 @@ st.markdown(
 )
 
 st.markdown('<div class="espaco"></div>', unsafe_allow_html=True)
-secao("🎯 Onde agir primeiro", f"Regiões ordenadas pelo risco geral · {rot_dia}")
-itens = []
-for i, r in enumerate(do_dia.sort_values("risco_geral", ascending=False).itertuples(), start=1):
-    info = RISCOS.get(r.risco_principal)
-    detalhe = (
-        f"{info['icone']} {info['nome']} · {info['acao']}"
-        if info and r.nivel_ok != "baixo"
-        else "Sem ação preventiva necessária."
-    )
-    itens.append(
-        f'<div class="rank-item" style="border-left-color:{NIVEIS[r.nivel_ok]["cor"]}">'
-        f'<div class="rank-topo"><span class="rank-n">{i}</span>'
-        f'<p class="rank-nome">{html.escape(r.local)}</p>'
-        f'{badge(r.nivel_ok, br(r.risco_geral, 0) + "%")}</div>'
-        f'<p class="rank-det">{detalhe}</p></div>'
-    )
-st.markdown('<div class="rank">' + "".join(itens) + "</div>", unsafe_allow_html=True)
-st.markdown('<div class="espaco"></div><div class="espaco"></div>', unsafe_allow_html=True)
+secao("🎯 Onde agir primeiro", f"Ranking das regiões · denúncias no RESOLVE-APP e risco previsto para {rot_dia}")
+try:
+    denuncias = carregar_denuncias()
+except Exception:
+    denuncias = pd.DataFrame()
 
+rank = do_dia.copy()
+if denuncias.empty:
+    rank[["abertas", "em_andamento", "ativas"]] = float("nan")
+else:
+    rank = (
+        rank.merge(denuncias[["regiao", "abertas", "em_andamento"]], on="regiao", how="left")
+        .fillna({"abertas": 0, "em_andamento": 0})
+        .assign(ativas=lambda d: d["abertas"] + d["em_andamento"])
+    )
+# ordem: 1º número de denúncias ativas, 2º risco climático previsto
+rank = rank.sort_values(["ativas", "risco_geral"], ascending=False, na_position="last")
+
+
+def acao_da_regiao(r) -> str:
+    info = RISCOS.get(r.risco_principal)
+    if info and r.nivel_ok != "baixo":
+        return f"{info['icone']} {info['acao']}"
+    if r.ativas and r.ativas > 0:
+        return "🛠️ Atender as denúncias em aberto."
+    return "✅ Monitorar."
+
+
+
+def detalhe_denuncias(r) -> str:
+    if pd.isna(r.ativas):
+        return "–"
+    abertas = f"{br(r.abertas, 0)} {'aberta' if r.abertas == 1 else 'abertas'}"
+    return f"<b>{br(r.ativas, 0)}</b><br><span class='rank-det'>{abertas} · {br(r.em_andamento, 0)} em andamento</span>"
+
+
+linhas_rank = "".join(
+    f"<tr><td><b>{i}</b></td><td><b>{html.escape(r.local)}</b></td>"
+    f"<td>{detalhe_denuncias(r)}</td>"
+    f"<td>{badge(r.nivel_ok, br(r.risco_geral, 0) + '%')}<br><span class='rank-det'>"
+    f"{RISCOS[r.risco_principal]['nome'] if r.risco_principal in RISCOS else 'nenhum'}</span></td>"
+    f"<td class='acao'>{acao_da_regiao(r)}</td></tr>"
+    for i, r in enumerate(rank.itertuples(), start=1)
+)
+st.markdown(
+    '<div class="tabela-wrap"><table class="tabela ranking"><tr><th>#</th><th>Região</th><th>Denúncias ativas</th>'
+    f"<th>Risco previsto</th><th>Ação recomendada</th></tr>{linhas_rank}</table></div>"
+    '<p class="rodape">Ordem do ranking: 1º número de denúncias ativas (abertas + em andamento); '
+    "2º risco climático previsto.</p>",
+    unsafe_allow_html=True,
+)
+if denuncias.empty:
+    st.info("O resumo de denúncias do RESOLVE-APP ainda não foi carregado pela pipeline; o ranking usa só o risco.")
+else:
+    atual = pd.to_datetime(denuncias["data_extracao"]).max().tz_localize("UTC").tz_convert(FUSO)
+    st.markdown(
+        f'<p class="rodape">Denúncias do RESOLVE-APP em {atual:%d/%m/%Y às %H:%M} (horário de Brasília), todas as regiões</p>',
+        unsafe_allow_html=True,
+    )
+st.markdown('<div class="espaco"></div><div class="espaco"></div>', unsafe_allow_html=True)
 
 # ---------- helpers de gráfico ----------
 
@@ -435,37 +488,10 @@ linha = d_cidade[d_cidade["date"] == dia].iloc[0]
 nome = linha["nome"]
 secao(f"📍 {html.escape(linha['local'])}", f"{rot_dia} · município-polo da mesorregião {linha['mesorregiao']} (IBGE)")
 
-# ---------- aviso ----------
+# ---------- indicadores do dia ----------
 nivel = linha["nivel_ok"]
 principal = linha["risco_principal"]
 uv_cat = categoria_uv(linha["uv_index_max"])
-
-if nivel in ("alto", "moderado") and principal in RISCOS:
-    info, n = RISCOS[principal], NIVEIS[nivel]
-    titulo = f"{n['icone']} {'Alerta' if nivel == 'alto' else 'Atenção'}: risco {n['rotulo'].lower()} de {info['nome'].lower()} ({br(linha['risco_geral'], 0)}%)"
-    corpo = (
-        f"<p>Denúncias que podem estar relacionadas: <b>{info['denuncias']}</b>.</p>"
-        f"<p>🛠️ Ação recomendada: {info['acao']}</p>"
-    )
-    cor_alerta = n["cor"]
-else:
-    titulo = "✅ Sem alertas relevantes para o dia selecionado"
-    corpo = "<p>Os índices de risco urbano estão baixos. Nenhuma ação preventiva específica é necessária.</p>"
-    cor_alerta = NIVEIS["baixo"]["cor"]
-
-if uv_cat in ("alto", "muito alto", "extremo"):
-    corpo += (
-        f"<p>☀️ Índice UV <b>{uv_cat}</b> ({br(linha['uv_index_max'])}): reforçar campanhas de proteção solar "
-        "em locais de grande circulação e evitar atividades ao ar livre entre 10h e 16h.</p>"
-    )
-corpo += f'<p>🔗 <a href="{LINK_INMET}" target="_blank">Confira os avisos meteorológicos oficiais vigentes no INMET ↗</a></p>'
-
-st.markdown(
-    f'<div class="alerta" style="border-left-color:{cor_alerta}"><p class="alerta-titulo">{titulo}</p>{corpo}</div>',
-    unsafe_allow_html=True,
-)
-
-# ---------- indicadores do dia ----------
 principal_txt = RISCOS[principal]["nome"] if principal in RISCOS else "nenhum"
 cards = [
     ("🌡️ Temperatura", f"{br(linha['temperature_2m_max'])}°", f"mínima de {br(linha['temperature_2m_min'])}°C"),

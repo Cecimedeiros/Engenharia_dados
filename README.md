@@ -6,7 +6,7 @@ Este repositório foi criado para a construção de uma pipeline de **Engenharia
 
 O objetivo principal é aplicar os conhecimentos da disciplina através da implementação de um fluxo completo de ETL (*Extract, Transform, Load*) em Python, utilizando Orientação a Objetos para coletar, tratar e armazenar dados de previsão meteorológica.
 
-Os dados tratados **enriquecem o app de denúncias urbanas do grupo (resolve-app)**: além da previsão do tempo, a pipeline calcula **índices de risco urbano** (alagamento, deslizamento, queda de árvore, buracos e calor) por região de **Pernambuco** e dia. Esses dados chegam ao app por meio de um **dashboard para o gestor público**, acessado de dentro do resolve-app, que mostra o clima e o risco nas mesmas regiões das denúncias.
+Os dados tratados **enriquecem o app de denúncias urbanas do grupo (resolve-app)**: além da previsão do tempo, a pipeline calcula **índices de risco urbano** (alagamento, deslizamento, queda de árvore, buracos e calor) por região de **Pernambuco** e dia, e cruza esse risco com as **denúncias abertas e em andamento no RESOLVE-APP**, lidas do banco do app em modo somente leitura. O resultado chega ao gestor por um **dashboard**, acessado de dentro do app, que mostra em que região agir primeiro.
 
 > ℹ️ **Nota:** Este repositório é evolutivo e vem sofrendo alterações contínuas mediante a exposição a novos conhecimentos e práticas de Engenharia de Dados.
 
@@ -32,13 +32,17 @@ Todo o fluxo é orquestrado pelo **Prefect** (`orchestrate_prefect.py`).
                  │  Transformação      │
                  │  PySpark            │
                  └──────────┬──────────┘
-                            │  upsert
-                            ▼
- ┌──────────────────────────────────────────────────┐
- │ Neon DB (PostgreSQL)                             │
- │  PRATA: forecast_daily · forecast_hourly         │
- │  OURO:  urban_risk_daily · dimensão: dim_city    │
- └──────────────────────────┬───────────────────────┘
+                            │  upsert              ┌──────────────────────────┐
+                            │                      │ Banco do RESOLVE-APP     │
+                            │                      │ (via Cloudflare Access)  │
+                            │                      └────────────┬─────────────┘
+                            │                                   │ contagem por região
+                            ▼                                   ▼ (somente leitura)
+ ┌──────────────────────────────────────────────────────────────────────┐
+ │ Neon DB (PostgreSQL)                                                 │
+ │  PRATA: forecast_daily · forecast_hourly                             │
+ │  OURO:  urban_risk_daily · dimensão: dim_city · denuncias_regiao     │
+ └──────────────────────────┬───────────────────────────────────────────┘
                             │
                             ▼
                  ┌─────────────────────┐
@@ -119,6 +123,23 @@ Arquivo: `src/load.py` (classe `Loading`).
 | `forecast_daily` | prata | `(city, date)` |
 | `forecast_hourly` | prata | `(city, time)` |
 | `urban_risk_daily` | ouro | `(city, date)` |
+| `denuncias_regiao` | integração (RESOLVE-APP) | `regiao` |
+
+### 5. Cruzamento com o RESOLVE-APP (denúncias por região)
+
+Para o gestor priorizar, o risco climático previsto é mostrado ao lado das denúncias do app. Basta levar ao Neon **um resumo por região**: a pipeline não copia denúncias, só contagens.
+
+**Como o dado chega:**
+1. O banco do app não tem porta aberta para a internet. Ele só é alcançável por um **túnel do Cloudflare Access**. A classe `ExtractDenuncias` (`src/extract.py`) abre esse túnel sozinha (`cloudflared access tcp`) numa porta local livre, autenticada por um *service token* (Client ID + Client Secret).
+2. Pelo túnel, conecta no Postgres do app com usuário e senha próprios, em **modo somente leitura**.
+3. Faz **uma única consulta agregada**: `SELECT regiao, status, COUNT(*) FROM demand.denuncias GROUP BY regiao, status`. Nenhum e-mail, endereço, descrição ou foto sai do banco do app.
+4. Fecha o túnel e grava em `denuncias_regiao` as colunas `abertas` (status `ABERTA`) e `em_andamento` (status `EM_ANALISE`). As resolvidas ficam de fora. A gravação é um upsert por região, então rodar de novo só atualiza a foto mais recente.
+
+**Regiões:** cada região do app tem exatamente um ponto de clima. A região "Outra" do app corresponde a Fernando de Noronha (veja *Localidades*).
+
+**Se o banco do app estiver fora do ar**, a etapa só registra um aviso no log, e o restante da pipeline segue normalmente. O painel mostra a última contagem gravada, com a data dela.
+
+> ℹ️ A visão é **lado a lado** para priorizar: ela não afirma que o clima causou as denúncias.
 
 ---
 
@@ -136,7 +157,7 @@ America/Sao_Paulo (GMT-3)
 
 ### Localidades
 
-A pipeline cobre as **5 regiões de Pernambuco usadas no resolve-app**. O cadastro fica em `Extract.CIDADES` (`src/extract.py`) e vira a tabela `dim_city` no Neon.
+A pipeline cobre as **5 regiões de Pernambuco usadas no resolve-app**, com **um município-polo por região**, para que o clima e as denúncias se cruzem uma a uma. O cadastro fica em `Extract.CIDADES` (`src/extract.py`) e vira a tabela `dim_city` no Neon.
 
 #### Por que um município por região?
 
@@ -149,7 +170,7 @@ A Open-Meteo responde por **ponto** (latitude/longitude), e não por área: não
 Cada localidade tem duas classificações na `dim_city`:
 
 * `mesorregiao`: divisão oficial do IBGE, usada para escolher os pontos;
-* `regiao`: região usada no **resolve-app** (RMR, Zona da Mata, Agreste, Sertão e Fernando de Noronha), usada como filtro no produto.
+* `regiao`: região usada no **resolve-app** (RMR, Zona da Mata, Agreste, Sertão e Outra), usada como filtro no produto e no cruzamento.
 
 | Mesorregião (IBGE) | Região no app | Município-polo |
 | --- | --- | --- |
@@ -157,11 +178,10 @@ Cada localidade tem duas classificações na `dim_city`:
 | Mata Pernambucana | Zona da Mata | Vitória de Santo Antão |
 | Agreste Pernambucano | Agreste | Caruaru |
 | Sertão Pernambucano | Sertão | Serra Talhada |
-| São Francisco Pernambucano | Sertão | Petrolina |
-| Metropolitana do Recife (microrregião de Fernando de Noronha) | Fernando de Noronha | Fernando de Noronha |
+| Metropolitana do Recife (microrregião de Fernando de Noronha) | Outra | Fernando de Noronha |
 
-* **Sertão:** o app trata como uma região só, mas o IBGE divide em duas mesorregiões (Sertão e São Francisco). Mantemos os dois pontos, então o Sertão no app tem duas previsões: Serra Talhada (Sertão do Pajeú) e Petrolina (Vale do São Francisco).
-* **Fernando de Noronha:** para o IBGE, faz parte da mesorregião Metropolitana do Recife. Mas é um arquipélago a cerca de 350 km da costa, com clima oceânico próprio, então ganhou um ponto separado, que corresponde à região "Fernando de Noronha" do app.
+* **Sertão:** o IBGE divide em duas mesorregiões (Sertão e São Francisco), mas o app tem uma região só. Para o cruzamento ficar um para um, usamos apenas **Serra Talhada** (mesorregião Sertão Pernambucano); Petrolina (São Francisco) saiu.
+* **Fernando de Noronha:** para o IBGE, faz parte da mesorregião Metropolitana do Recife. Mas é um arquipélago a cerca de 350 km da costa, com clima oceânico próprio, então ganhou um ponto separado. O app não tem uma região de Noronha: ele corresponde à região **"Outra"**.
 
 #### Todas as localidades
 
@@ -171,8 +191,7 @@ Cada localidade tem duas classificações na `dim_city`:
 | vitoria_de_santo_antao | PE | Mata Pernambucana | Zona da Mata | -8.1181 | -35.2914 |
 | caruaru | PE | Agreste Pernambucano | Agreste | -8.2760 | -35.9819 |
 | serra_talhada | PE | Sertão Pernambucano | Sertão | -7.9858 | -38.2958 |
-| petrolina | PE | São Francisco Pernambucano | Sertão | -9.3891 | -40.5030 |
-| fernando_de_noronha | PE | Metropolitana do Recife | Fernando de Noronha | -3.8547 | -32.4247 |
+| fernando_de_noronha | PE | Metropolitana do Recife | Outra | -3.8547 | -32.4247 |
 
 ---
 
@@ -226,6 +245,19 @@ DATABASE_URL="sua_string_de_conexao_postgresql_neon"
 ```
 
 `MONGODB_URI` e `DATABASE_URL` são obrigatórias, mas cada uma só é exigida quando é usada: se faltar, o `config.py` interrompe a execução com uma mensagem clara. Assim, a pipeline usa as duas, e o dashboard publicado precisa apenas do `DATABASE_URL`.
+
+Para o cruzamento com o RESOLVE-APP (opcional: sem elas, só essa etapa é pulada):
+
+```env
+RESOLVE_CF_CLIENT_ID="client-id-do-service-token"       # Cloudflare Access
+RESOLVE_CF_CLIENT_SECRET="client-secret-do-service-token"
+RESOLVE_DB_HOST="hostname-do-banco"
+RESOLVE_DB_USER="usuario-do-postgres"                    # de preferência só de leitura
+RESOLVE_DB_PASSWORD="senha-do-postgres"
+# RESOLVE_DB_NAME="postgres"   RESOLVE_DB_SCHEMA="demand"  (padrões)
+```
+
+O cruzamento também precisa do **`cloudflared`** instalado (Windows: `winget install --id Cloudflare.cloudflared`).
 
 ### Estrutura do projeto
 
@@ -287,17 +319,19 @@ O comando registra no Prefect o deployment `etl-semanal-sabado-9h`, com uma agen
 
 O arquivo `.github/workflows/etl.yml` roda a mesma pipeline nos servidores do GitHub, **todo sábado às 9h (Brasília) até 12/12/2026**, e também pode ser disparado na hora (aba **Actions → ETL semanal → Run workflow**). O workflow:
 
-1. instala Java 21 e Python;
+1. instala Java 21, Python e o `cloudflared` (versão fixa, para o túnel do banco do RESOLVE-APP);
 2. instala o `requirements.txt` (que fixa também a versão do FastAPI usada pelo Prefect, já que versões novas são incompatíveis);
 3. roda `python orchestrate_prefect.py`, com o Prefect subindo um servidor temporário só durante a execução;
 4. roda o `verificacao.py`.
 
 Para funcionar, é preciso:
-* cadastrar `MONGODB_URI` e `DATABASE_URL` em **Settings → Secrets and variables → Actions** do repositório;
+* cadastrar `MONGODB_URI` e `DATABASE_URL` em **Settings → Secrets and variables → Actions** do repositório (*Repository secrets*), e, para o cruzamento, `RESOLVE_CF_CLIENT_ID`, `RESOLVE_CF_CLIENT_SECRET`, `RESOLVE_DB_HOST`, `RESOLVE_DB_USER` e `RESOLVE_DB_PASSWORD`;
 * no MongoDB Atlas, em **Network Access**, liberar `0.0.0.0/0`, porque os IPs do GitHub mudam a cada execução;
 * ter o workflow na branch padrão (`main`), já que agendamentos só rodam a partir dela.
 
-> ℹ️ É gratuito para repositórios públicos (e há 2.000 minutos/mês para privados; cada execução leva poucos minutos). O GitHub pode atrasar execuções agendadas em alguns minutos.
+> ℹ️ É gratuito para repositórios públicos (e há 2.000 minutos/mês para privados; cada execução leva poucos minutos). O GitHub pode atrasar execuções agendadas, às vezes em horas: no dia 21/11, a execução das 9h rodou às 15h54.
+
+**Por que GitHub Actions além do Prefect?** O Prefect é o **orquestrador**: define as tasks, a ordem, os retries, os logs e a agenda. Mas o Prefect local só executa se houver uma máquina ligada com o servidor e o agendador abertos no horário. O GitHub Actions é a **infraestrutura de execução**: uma máquina na nuvem que roda o mesmo flow do Prefect, sem depender de um computador ligado. Os dois não competem; e, como as cargas são idempotentes, se os dois rodarem no mesmo dia nada é duplicado.
 
 Cada task abre e fecha as próprias conexões (`with Extract()` / `with Loading()` / `with Transform()`), e as tasks de I/O têm retries.
 
@@ -323,13 +357,13 @@ python verificacao.py
 
 ## 📊 Dashboard (Streamlit)
 
-Painel voltado ao **gestor público**, para antecipar ocorrências urbanas e priorizar as ações preventivas. Ele **só lê do Neon** (`dim_city`, `forecast_daily`, `forecast_hourly` e `urban_risk_daily`), nunca da API, e só precisa da credencial `DATABASE_URL`.
+Painel voltado ao **gestor público**, para antecipar ocorrências urbanas e priorizar as ações preventivas. Ele **só lê do Neon** (`dim_city`, `forecast_daily`, `forecast_hourly`, `urban_risk_daily` e `denuncias_regiao`), nunca da API nem do banco do app, e só precisa da credencial `DATABASE_URL`.
 
 * **Filtros:** região/município-polo e dia (próximos 7 dias), lado a lado. Botão de **modo claro/escuro**.
 * **Visão geral do estado:** quantas regiões estão em alerta e em atenção, qual é o maior risco do dia e quantos alertas há na semana.
-* **Onde agir primeiro:** ranking das regiões pelo risco do dia, em cartões de 3 por linha, com a **ação recomendada** para cada uma.
+* **Onde agir primeiro (cruzamento com o RESOLVE-APP):** uma tabela de ranking das regiões com as denúncias ativas (abertas + em andamento), o risco climático previsto do dia, o principal risco e a ação recomendada. Ordem: **1º o número de denúncias ativas; 2º o risco climático previsto**.
 * **Panorama da semana:** todas as regiões × 7 dias.
-* **Região selecionada:** aviso com as denúncias que podem estar relacionadas, a ação recomendada, o alerta de índice UV e o link para os avisos oficiais do INMET; indicadores do dia; e o índice de cada tipo de risco.
+* **Região selecionada:** indicadores do dia (temperatura, chuva, vento, índice UV e risco geral) e o índice de cada tipo de risco.
 * **Detalhes:** temperatura, chuva, vento, hora a hora e tabela com download em CSV.
 * **Metodologia** do índice e **caminho do dado** (API → Mongo → Spark → Neon → painel).
 * Layout responsivo: no celular, as colunas viram uma lista vertical.
@@ -461,7 +495,7 @@ fastmcp dev inspector servidor.py        # interface visual (MCP Inspector)
 * Processamento com Spark (schema explícito, `explode`, funções de janela).
 * Orquestração e agendamento com Prefect (tasks, retries, logs, deployment com agenda).
 * Credenciais centralizadas fora do código (`.env` local, *Secrets* no GitHub e no Streamlit Cloud).
-* Integração com o app do grupo: o dashboard, que lê do banco, é acessado de dentro do resolve-app.
+* Integração com o app do grupo: leitura agregada e somente leitura do banco do RESOLVE-APP por túnel do Cloudflare Access, cruzada com o risco climático no dashboard, que é acessado de dentro do app.
 * Validação de integridade entre camadas.
 * Orientação a Objetos em Python.
 

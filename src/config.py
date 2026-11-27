@@ -8,7 +8,16 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-_OBRIGATORIAS = ("MONGODB_URI", "DATABASE_URL")
+_OBRIGATORIAS = (
+    "MONGODB_URI", "DATABASE_URL",
+    # banco do RESOLVE-APP, alcançado pelo túnel do Cloudflare Access (só leitura)
+    "RESOLVE_CF_CLIENT_ID", "RESOLVE_CF_CLIENT_SECRET",
+    "RESOLVE_DB_HOST", "RESOLVE_DB_USER", "RESOLVE_DB_PASSWORD",
+)
+
+# Banco e schema das denúncias no RESOLVE-APP (padrões do código do app).
+RESOLVE_DB_NAME: str = os.getenv("RESOLVE_DB_NAME", "postgres")
+RESOLVE_DB_SCHEMA: str = os.getenv("RESOLVE_DB_SCHEMA", "demand")
 
 # Parâmetros do índice de risco urbano (usados pelo Spark e pelo dashboard).
 # Formato: (variável, valor em que o risco começa, valor em que chega a 100%).

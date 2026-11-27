@@ -1,8 +1,17 @@
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from datetime import datetime, timezone
+
+import psycopg2
 import requests
+from psycopg2 import sql
 from pymongo import MongoClient
 from pymongo.server_api import ServerApi
 from src import config
-from datetime import datetime, timezone
 
 
 class Extract:
@@ -13,10 +22,11 @@ class Extract:
     # * mesorregiao -> divisão oficial do IBGE;
     # * regiao      -> região usada no resolve-app (filtro do produto).
     #
-    # Casos especiais:
-    # * Sertão: o IBGE divide em Sertão e São Francisco, por isso tem dois pontos.
-    # * Fernando de Noronha: para o IBGE é da mesorregião Metropolitana do Recife,
-    #   mas é um arquipélago a ~350 km da costa, com clima próprio. Ganha ponto próprio.
+    # Um ponto por região do RESOLVE-APP, para o cruzamento com as denúncias:
+    # * Sertão: o app tem uma região só; usamos Serra Talhada (mesorregião Sertão
+    #   Pernambucano). Petrolina (São Francisco Pernambucano) saiu.
+    # * Fernando de Noronha: arquipélago a ~350 km da costa, com clima próprio
+    #   (mesorregião Metropolitana do Recife, no IBGE). No app corresponde a 'Outra'.
     #
     # Esse dicionário também alimenta a tabela dim_city no Neon.
     CIDADES: dict[str, dict] = {
@@ -40,14 +50,9 @@ class Extract:
             "mesorregiao": "Sertão Pernambucano", "regiao": "Sertão",
             "latitude": -7.9858, "longitude": -38.2958,
         },
-        "petrolina": {
-            "nome": "Petrolina", "uf": "PE",
-            "mesorregiao": "São Francisco Pernambucano", "regiao": "Sertão",
-            "latitude": -9.3891, "longitude": -40.5030,
-        },
         "fernando_de_noronha": {
             "nome": "Fernando de Noronha", "uf": "PE",
-            "mesorregiao": "Metropolitana do Recife", "regiao": "Fernando de Noronha",
+            "mesorregiao": "Metropolitana do Recife", "regiao": "Outra",
             "latitude": -3.8547, "longitude": -32.4247,
         },
     }
@@ -55,7 +60,6 @@ class Extract:
     BASE_URL: str = "https://api.open-meteo.com/v1/forecast"
 
     # Variáveis pedidas à API, por tipo de previsão.
-    # Também definem o schema (contrato) que o Spark usa para ler o bronze.
     VARIAVEIS: dict[str, list[str]] = {
         "daily": [
             "temperature_2m_max",
@@ -183,3 +187,136 @@ class Extract:
 
         data.pop("_id", None)
         return data
+
+
+class ExtractDenuncias:
+    """Denúncias abertas e em andamento por região, lidas do banco do RESOLVE-APP.
+
+    O banco só é alcançável pelo túnel do Cloudflare Access: abre um `cloudflared
+    access tcp` numa porta local, conecta em modo somente leitura, faz UMA consulta
+    agregada (só contagens, nenhum dado pessoal) e fecha o túnel.
+    """
+
+    # região no app -> região da dim_city.
+    # 'OUTRA' corresponde a Fernando de Noronha na dim_city.
+    REGIOES: dict[str, str] = {
+        "REGIAO_METROPOLITANA_DO_RECIFE": "RMR",
+        "ZONA_DA_MATA": "Zona da Mata",
+        "AGRESTE": "Agreste",
+        "SERTAO": "Sertão",
+        "OUTRA": "Outra",
+    }
+    # status no app -> coluna no Neon (None = fica de fora)
+    STATUS: dict[str, str | None] = {"ABERTA": "abertas", "EM_ANALISE": "em_andamento", "RESOLVIDA": None}
+
+    @staticmethod
+    def _cloudflared() -> str:
+        caminho = shutil.which("cloudflared") or r"C:\Program Files (x86)\cloudflared\cloudflared.exe"
+        if not os.path.exists(caminho):
+            raise RuntimeError("cloudflared não instalado (Windows: winget install --id Cloudflare.cloudflared)")
+        return caminho
+
+    @staticmethod
+    def _porta_livre() -> int:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    def _abrir_tunel(self, porta: int) -> subprocess.Popen:
+        processo = subprocess.Popen(
+            [
+                self._cloudflared(), "access", "tcp",
+                "--hostname", config.RESOLVE_DB_HOST.strip(),
+                "--url", f"127.0.0.1:{porta}",
+                "--service-token-id", config.RESOLVE_CF_CLIENT_ID.strip(),
+                "--service-token-secret", config.RESOLVE_CF_CLIENT_SECRET.strip(),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=self._log,
+        )
+        # espera a porta local abrir (até 30 s)
+        for _ in range(60):
+            if processo.poll() is not None:
+                raise RuntimeError("o cloudflared fechou ao abrir o túnel (confira o hostname)")
+            try:
+                with socket.create_connection(("127.0.0.1", porta), timeout=1):
+                    return processo
+            except OSError:
+                time.sleep(0.5)
+        processo.kill()
+        raise RuntimeError("o túnel do Cloudflare não abriu a porta local em 30 s")
+
+    def _consultar(self, porta: int) -> list[tuple]:
+        try:
+            conexao = psycopg2.connect(
+                host="127.0.0.1", port=porta, dbname=config.RESOLVE_DB_NAME,
+                user=config.RESOLVE_DB_USER.strip(), password=config.RESOLVE_DB_PASSWORD.strip(),
+                sslmode="prefer", connect_timeout=30,
+            )
+        except psycopg2.OperationalError as erro:
+            texto = str(erro)
+            if "password authentication failed" in texto:
+                raise RuntimeError("usuário ou senha do Postgres errados") from None
+            raise RuntimeError(
+                "não conectou pelo túnel: confira o Client ID/Secret do Cloudflare e o hostname"
+            ) from None
+        conexao.set_session(readonly=True)
+        try:
+            with conexao.cursor() as cursor:
+                cursor.execute(
+                    sql.SQL("SELECT regiao::text, status::text, COUNT(*) FROM {} GROUP BY 1, 2").format(
+                        sql.Identifier(config.RESOLVE_DB_SCHEMA, "denuncias")
+                    )
+                )
+                return cursor.fetchall()
+        except psycopg2.errors.InsufficientPrivilege:
+            raise RuntimeError(
+                f"sem permissão de leitura em {config.RESOLVE_DB_SCHEMA}.denuncias (pedir o grant)"
+            ) from None
+        finally:
+            conexao.close()
+
+    def _diagnostico(self) -> str:
+        """Lê o log do cloudflared e diz qual camada recusou, sem repetir nenhum valor do log."""
+        self._log.seek(0)
+        log = self._log.read().decode("utf-8", "replace").lower()
+        if any(p in log for p in ("403", "forbidden", "unauthorized", "401")):
+            return "o Cloudflare recusou o service token (Client ID/Secret errado ou expirado)"
+        if any(p in log for p in ("no such host", "not found", "404", "530", "1033")):
+            return "o Cloudflare não achou esse hostname (confira RESOLVE_DB_HOST)"
+        if "failed to connect to origin" in log or "connection refused" in log:
+            return "o Cloudflare aceitou o token, mas o túnel do servidor não alcançou o Postgres"
+        return "o túnel abriu, mas a conexão caiu antes do Postgres responder"
+
+    def extract(self) -> list[dict]:
+        porta = self._porta_livre()
+        self._log = tempfile.TemporaryFile()
+        tunel = self._abrir_tunel(porta)
+        try:
+            try:
+                contagens = self._consultar(porta)
+            except RuntimeError as erro:
+                if str(erro).startswith("não conectou pelo túnel"):
+                    time.sleep(1)  # dá tempo de o cloudflared registrar o motivo
+                    raise RuntimeError(f"não conectou pelo túnel: {self._diagnostico()}") from None
+                raise
+        finally:
+            tunel.terminate()
+            try:
+                tunel.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                tunel.kill()
+            self._log.close()
+
+        # região sem denúncias entra com zero
+        agora = datetime.now(timezone.utc).replace(tzinfo=None)
+        resumo = {
+            r: {"regiao": nome, "abertas": 0, "em_andamento": 0, "data_extracao": agora}
+            for r, nome in self.REGIOES.items()
+        }
+        for regiao, status, n in contagens:
+            if regiao not in self.REGIOES or status not in self.STATUS:
+                raise ValueError(f"valor não mapeado no RESOLVE-APP: regiao={regiao}, status={status}")
+            if self.STATUS[status]:
+                resumo[regiao][self.STATUS[status]] += n
+        return list(resumo.values())

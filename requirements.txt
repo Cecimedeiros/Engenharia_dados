@@ -21,3 +21,4 @@ altair==6.3.0
 
 # Configuração (.env)
 python-dotenv==1.2.3
+

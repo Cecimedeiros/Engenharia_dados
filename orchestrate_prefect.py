@@ -1,10 +1,11 @@
+import logging
 import sys
 
 from prefect import flow, get_run_logger, task
 from prefect.cache_policies import NO_CACHE
 from prefect.schedules import RRule
 
-from src.extract import Extract
+from src.extract import Extract, ExtractDenuncias
 from src.load import Loading
 from src.transform import Transform
 
@@ -12,6 +13,19 @@ CIDADES = Extract.CIDADES
 DB_MONGO = "OPEN_METEO"
 COLECOES = {"daily": "WEATHER_DAILY", "hourly": "WEATHER_HOURLY"}
 TABELAS_FATO = ["forecast_daily", "forecast_hourly", "urban_risk_daily"]
+
+
+class _SemResetDeConexao(logging.Filter):
+    """No Windows, o asyncio registra como ERROR uma conexão que o outro lado já
+    fechou (ConnectionResetError em _call_connection_lost). É ruído do encerramento,
+    não falha da pipeline; qualquer outro erro do asyncio continua aparecendo."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        erro = record.exc_info[1] if record.exc_info else None
+        return not (isinstance(erro, ConnectionResetError) and "_call_connection_lost" in record.getMessage())
+
+
+logging.getLogger("asyncio").addFilter(_SemResetDeConexao())
 
 
 # --- EXTRAÇÃO (API -> bronze) ---
@@ -38,6 +52,19 @@ def read_bronze(collection: str) -> list[dict]:
     logger.info(f"Lendo a carga mais recente de cada cidade em {DB_MONGO}.{collection}")
     with Extract() as extractor:
         return [extractor.get_from_mongo(DB_MONGO, collection, c) for c in CIDADES]
+
+
+@task(cache_policy=NO_CACHE)
+def extract_denuncias() -> list[dict]:
+    """Denúncias abertas e em andamento por região."""
+    logger = get_run_logger()
+    try:
+        registros = ExtractDenuncias().extract()
+    except Exception as erro:  # etapa opcional: o clima não pode parar se o banco do app estiver fora do ar
+        logger.warning(f"Denúncias do RESOLVE-APP não atualizadas: {erro}")
+        return []
+    logger.info(f"Denúncias (abertas, em andamento): { {r['regiao']: (r['abertas'], r['em_andamento']) for r in registros} }")
+    return registros
 
 
 # --- TRANSFORMAÇÃO (Spark: bronze -> prata e ouro) ---
@@ -107,6 +134,11 @@ def run_etl():
     prepare_neon()
     for nome in TABELAS_FATO:
         load_neon(tabelas[nome], nome)
+
+    # 4. RESOLVE-APP -> Neon (resumo por região, para o cruzamento com o risco)
+    denuncias = extract_denuncias()
+    if denuncias:
+        load_neon(denuncias, "denuncias_regiao")
 
 
 # --- AGENDAMENTO ---

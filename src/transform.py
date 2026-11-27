@@ -56,10 +56,10 @@ def _schema_bronze(tipo: str) -> StructType:
 
 
 def _caminho_curto(caminho: str) -> str:
-    """No Windows, devolve o caminho 8.3 (só ASCII, ex: C:\\Users\\CECLIA~1\\...).
+    """No Windows, devolve o caminho 8.3 (só ASCII, ex: C:\\Users\\user~1\\...).
 
     O spark-submit do Windows não encontra as próprias classes quando o caminho
-    tem acento ou espaço (ex: 'C:\\Users\\Cecília'). Em outros sistemas, não muda nada.
+    tem acento ou espaço. Em outros sistemas, não muda nada.
     """
     if os.name != "nt":
         return caminho

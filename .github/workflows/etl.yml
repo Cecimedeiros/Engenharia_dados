@@ -4,6 +4,8 @@
 #
 # Pré-requisitos (configurar no GitHub e no Atlas):
 # * Settings -> Secrets and variables -> Actions: MONGODB_URI e DATABASE_URL
+#   (opcionais, para o cruzamento com as denúncias: RESOLVE_CF_CLIENT_ID,
+#   RESOLVE_CF_CLIENT_SECRET, RESOLVE_DB_HOST, RESOLVE_DB_USER, RESOLVE_DB_PASSWORD)
 # * MongoDB Atlas -> Network Access: liberar 0.0.0.0/0 (os IPs do GitHub variam)
 
 name: ETL semanal (Open-Meteo -> Mongo -> Spark -> Neon)
@@ -36,6 +38,11 @@ jobs:
     env:
       MONGODB_URI: ${{ secrets.MONGODB_URI }}
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      RESOLVE_CF_CLIENT_ID: ${{ secrets.RESOLVE_CF_CLIENT_ID }}
+      RESOLVE_CF_CLIENT_SECRET: ${{ secrets.RESOLVE_CF_CLIENT_SECRET }}
+      RESOLVE_DB_HOST: ${{ secrets.RESOLVE_DB_HOST }}
+      RESOLVE_DB_USER: ${{ secrets.RESOLVE_DB_USER }}
+      RESOLVE_DB_PASSWORD: ${{ secrets.RESOLVE_DB_PASSWORD }}
       PREFECT_SERVER_ANALYTICS_ENABLED: "false"
     steps:
       - uses: actions/checkout@v5
@@ -51,6 +58,12 @@ jobs:
         with:
           python-version: "3.14"
           cache: pip
+
+      # túnel do Cloudflare Access para o banco do RESOLVE-APP (versão fixa)
+      - name: cloudflared
+        run: |
+          curl -fsSL -o cloudflared.deb https://github.com/cloudflare/cloudflared/releases/download/2026.10.7/cloudflared-linux-amd64.deb
+          sudo dpkg -i cloudflared.deb
 
       - name: Dependências
         run: pip install -r requirements.txt
