@@ -305,19 +305,19 @@ python orchestrate_prefect.py
 
 O `prefect server start` precisa estar rodando (em outro terminal) antes do `python orchestrate_prefect.py`.
 
-### Agendamento (todo sábado às 9h, até 12/12/2026)
+### Agendamento (todo domingo às 9h, até 12/12/2026)
 
 ```bash
 python orchestrate_prefect.py --agendar
 ```
 
-O comando registra no Prefect o deployment `etl-semanal-sabado-9h`, com uma agenda `RRule` no fuso `America/Sao_Paulo` (sábados 21/11, 28/11, 05/12 e 12/12, às 9h), e fica aguardando os horários. A agenda e as próximas execuções aparecem na UI do Prefect, em **Deployments**.
+O comando registra no Prefect o deployment `etl-semanal-domingo-9h`, com uma agenda `RRule` no fuso `America/Sao_Paulo` (domingos 29/11 e 06/12, às 9h), e fica aguardando os horários. A agenda e as próximas execuções aparecem na UI do Prefect, em **Deployments**.
 
 > ⚠️ O Prefect em modo local é gratuito, mas só executa se o computador estiver ligado com o `prefect server start` e o `python orchestrate_prefect.py --agendar` abertos no horário. Sem a flag `--agendar`, o script roda a pipeline uma única vez, na hora.
 
 ### Automação no GitHub Actions (sem o computador ligado)
 
-O arquivo `.github/workflows/etl.yml` roda a mesma pipeline nos servidores do GitHub, **todo sábado às 9h (Brasília) até 12/12/2026**, e também pode ser disparado na hora (aba **Actions → ETL semanal → Run workflow**). O workflow:
+O arquivo `.github/workflows/etl.yml` roda a mesma pipeline nos servidores do GitHub, **todo domingo às 9h (Brasília) até 12/12/2026**, e também pode ser disparado na hora (aba **Actions → ETL semanal → Run workflow**). O workflow:
 
 1. instala Java 21, Python e o `cloudflared` (versão fixa, para o túnel do banco do RESOLVE-APP);
 2. instala o `requirements.txt` (que fixa também a versão do FastAPI usada pelo Prefect, já que versões novas são incompatíveis);
@@ -329,7 +329,7 @@ Para funcionar, é preciso:
 * no MongoDB Atlas, em **Network Access**, liberar `0.0.0.0/0`, porque os IPs do GitHub mudam a cada execução;
 * ter o workflow na branch padrão (`main`), já que agendamentos só rodam a partir dela.
 
-> ℹ️ É gratuito para repositórios públicos (e há 2.000 minutos/mês para privados; cada execução leva poucos minutos). O GitHub pode atrasar execuções agendadas, às vezes em horas: no dia 21/11, a execução das 9h rodou às 15h54.
+> ℹ️ É gratuito para repositórios públicos (e há 2.000 minutos/mês para privados; cada execução leva poucos minutos). O GitHub pode atrasar execuções agendadas, às vezes em horas: no dia 21/11, quando a agenda ainda era aos sábados, a execução das 9h rodou às 15h54.
 
 **Por que GitHub Actions além do Prefect?** O Prefect é o **orquestrador**: define as tasks, a ordem, os retries, os logs e a agenda. Mas o Prefect local só executa se houver uma máquina ligada com o servidor e o agendador abertos no horário. O GitHub Actions é a **infraestrutura de execução**: uma máquina na nuvem que roda o mesmo flow do Prefect, sem depender de um computador ligado. Os dois não competem; e, como as cargas são idempotentes, se os dois rodarem no mesmo dia nada é duplicado.
 
@@ -481,7 +481,7 @@ fastmcp dev inspector servidor.py        # interface visual (MCP Inspector)
 | **SQLAlchemy / psycopg2** | Conexão com o PostgreSQL e upsert (`ON CONFLICT DO UPDATE`).                      |
 | **python-dotenv**         | Leitura do `.env`, centralizada em `src/config.py`.                               |
 | **Streamlit / Altair**    | Dashboard interativo conectado ao Neon (gráficos em Vega-Lite).                   |
-| **GitHub Actions**        | Execução agendada da pipeline na nuvem (sábados às 9h).                           |
+| **GitHub Actions**        | Execução agendada da pipeline na nuvem (domingos às 9h).                           |
 | **FastMCP / OpenAI (Groq)** | Servidor MCP que consulta o Neon e usa um modelo de linguagem para responder em português. |
 
 ---

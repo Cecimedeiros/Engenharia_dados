@@ -23,8 +23,6 @@ class Extract:
     # * regiao      -> região usada no resolve-app (filtro do produto).
     #
     # Um ponto por região do RESOLVE-APP, para o cruzamento com as denúncias:
-    # * Sertão: o app tem uma região só; usamos Serra Talhada (mesorregião Sertão
-    #   Pernambucano). Petrolina (São Francisco Pernambucano) saiu.
     # * Fernando de Noronha: arquipélago a ~350 km da costa, com clima próprio
     #   (mesorregião Metropolitana do Recife, no IBGE). No app corresponde a 'Outra'.
     #
@@ -80,8 +78,6 @@ class Extract:
         ],
     }
 
-    # Dias passados trazidos junto com a previsão: dão histórico ao banco e
-    # permitem calcular a chuva acumulada (72h / 7 dias) já no primeiro dia.
     PAST_DAYS: int = 7
     FORECAST_DAYS: int = 7
 
@@ -91,19 +87,23 @@ class Extract:
 
     @property
     def client(self) -> MongoClient:
+        """Cliente do Mongo, criado na primeira vez em que é usado."""
         if self._client is None:
             self._client = MongoClient(config.MONGODB_URI, server_api=ServerApi("1"))
         return self._client
 
     def close(self) -> None:
+        """Fecha a conexão com o Mongo, se estiver aberta."""
         if self._client is not None:
             self._client.close()
             self._client = None
 
     def __enter__(self):
+        """Permite usar o extrator com 'with'."""
         return self
 
     def __exit__(self, *exc):
+        """Fecha a conexão ao sair do bloco 'with'."""
         self.close()
 
     def extract_forecast(self, cidade: str, tipo: str) -> dict:
@@ -206,11 +206,12 @@ class ExtractDenuncias:
         "SERTAO": "Sertão",
         "OUTRA": "Outra",
     }
-    # status no app -> coluna no Neon (None = fica de fora)
+    
     STATUS: dict[str, str | None] = {"ABERTA": "abertas", "EM_ANALISE": "em_andamento", "RESOLVIDA": None}
 
     @staticmethod
     def _cloudflared() -> str:
+        """Caminho do executável do cloudflared (PATH ou instalação padrão do Windows)."""
         caminho = shutil.which("cloudflared") or r"C:\Program Files (x86)\cloudflared\cloudflared.exe"
         if not os.path.exists(caminho):
             raise RuntimeError("cloudflared não instalado (Windows: winget install --id Cloudflare.cloudflared)")
@@ -218,11 +219,13 @@ class ExtractDenuncias:
 
     @staticmethod
     def _porta_livre() -> int:
+        """Pede ao sistema uma porta local livre para o túnel."""
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             return s.getsockname()[1]
 
     def _abrir_tunel(self, porta: int) -> subprocess.Popen:
+        """Abre o túnel do Cloudflare Access na porta local e espera ela responder."""
         processo = subprocess.Popen(
             [
                 self._cloudflared(), "access", "tcp",
@@ -247,6 +250,7 @@ class ExtractDenuncias:
         raise RuntimeError("o túnel do Cloudflare não abriu a porta local em 30 s")
 
     def _consultar(self, porta: int) -> list[tuple]:
+        """Conecta pelo túnel em modo somente leitura e conta as denúncias por região e status."""
         try:
             conexao = psycopg2.connect(
                 host="127.0.0.1", port=porta, dbname=config.RESOLVE_DB_NAME,
@@ -289,6 +293,7 @@ class ExtractDenuncias:
         return "o túnel abriu, mas a conexão caiu antes do Postgres responder"
 
     def extract(self) -> list[dict]:
+        """Abre o túnel, consulta, fecha o túnel e devolve abertas e em andamento por região."""
         porta = self._porta_livre()
         self._log = tempfile.TemporaryFile()
         tunel = self._abrir_tunel(porta)

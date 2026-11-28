@@ -22,6 +22,7 @@ def imprimir_tabela(linhas: list[tuple]) -> None:
     sep = "+" + "+".join("-" * (w + 2) for w in larguras) + "+"
 
     def fmt(l):
+        """Formata uma linha da tabela com as colunas alinhadas."""
         return "| " + " | ".join(c.ljust(w) for c, w in zip(l, larguras)) + " |"
 
     print(sep)
@@ -33,6 +34,7 @@ def imprimir_tabela(linhas: list[tuple]) -> None:
 
 
 def status(ok: bool) -> str:
+    """Converte o resultado de uma verificação em 'OK' ou 'ATENÇÃO'."""
     return "OK" if ok else "ATENÇÃO"
 
 

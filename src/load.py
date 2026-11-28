@@ -7,9 +7,7 @@ from sqlalchemy import MetaData, Table, create_engine, text
 from sqlalchemy.dialects.postgresql import insert
 from src import config
 
-# Índice único do bronze: impede gravar a mesma extração duas vezes.
 CHAVE_BRONZE: list[str] = ["cidade", "data_extracao"]
-# O "dia" de uma extração é contado no horário de Brasília.
 FUSO = ZoneInfo("America/Sao_Paulo")
 LOTE_UPSERT: int = 1000
 
@@ -218,7 +216,6 @@ class Loading:
             [(c, 1) for c in CHAVE_BRONZE],
             unique=True,
             name="uniq_cidade_data_extracao",
-            # documentos antigos sem essas chaves ficam fora do índice
             partialFilterExpression={c: {"$exists": True} for c in CHAVE_BRONZE},
         )
 

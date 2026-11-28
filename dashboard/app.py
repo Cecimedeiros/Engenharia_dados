@@ -14,7 +14,6 @@ import pandas as pd
 import streamlit as st
 from sqlalchemy import create_engine
 
-# permite "from src import ..." mesmo rodando de outra pasta (ex.: Streamlit Cloud)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src import config  # noqa: E402

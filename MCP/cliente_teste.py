@@ -6,6 +6,7 @@ from servidor import mcp
 
 
 async def main():
+    """Lista as ferramentas do servidor, as tabelas do banco e responde uma pergunta digitada."""
     # Conecta direto no objeto do servidor (em memória)
     async with Client(mcp) as cliente:
         ferramentas = await cliente.list_tools()

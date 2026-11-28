@@ -6,25 +6,18 @@ from fastmcp import FastMCP
 from assistente import AssistenteGPT
 from banco import BancoComLimite
 
-# 1) Lê as variáveis do arquivo .env (neondb, groq_resolveapp, MODELO, BASE_URL)
 load_dotenv()
 
-# 2) Cria os objetos que fazem o trabalho de verdade
-# Exercício 3: BancoComLimite no lugar de BancoNeon (consultar devolve no máximo 10 linhas)
 banco = BancoComLimite(os.getenv("neondb"))
-# Exercício 2: modelo lido do .env (MODELO), com gpt-6-luna como padrão
+
 gpt = AssistenteGPT(
     os.getenv("groq_resolveapp"),
     os.getenv("MODELO", "gpt-6-luna"),
     os.getenv("BASE_URL"),
 )
 
-# 3) Cria o servidor MCP
 mcp = FastMCP("Servidor Neon + GPT")
 
-
-# 4) Cada função com @mcp.tool vira uma ferramenta disponível para a IA.
-#    A docstring é a descrição que a IA lê para saber quando usar a ferramenta.
 
 @mcp.tool
 def listar_tabelas() -> list[str]:
@@ -53,7 +46,6 @@ def perguntar_ao_banco(pergunta: str) -> dict:
     return {"sql": sql, "dados": dados, "resposta": resposta}
 
 
-# Exercício 1: nova ferramenta
 @mcp.tool
 def contar_linhas(tabela: str) -> int:
     """Conta quantas linhas uma tabela possui."""

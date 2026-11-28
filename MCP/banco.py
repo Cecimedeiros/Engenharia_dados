@@ -59,8 +59,6 @@ class BancoNeon:
             texto += f"- {tabela}: {lista}\n"
         return texto
 
-
-# Exercício 3: herança
 class BancoComLimite(BancoNeon):
     def __init__(self, url_conexao, limite=10):
         super().__init__(url_conexao)  # reaproveita o construtor do pai

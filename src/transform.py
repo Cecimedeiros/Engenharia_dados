@@ -8,7 +8,6 @@ Fluxo:
 3. Ouro: índices de risco urbano por cidade e dia, com janelas (Window) para
    a chuva acumulada em 72h e em 7 dias.
 
-Não há UDFs Python: tudo roda em funções nativas do Spark (JVM).
 """
 
 import json
@@ -153,7 +152,6 @@ class Transform:
                 chave, F.to_timestamp_ntz("time", F.lit("yyyy-MM-dd'T'HH:mm"))
             )
 
-        # a chave primária precisa ser única dentro do lote (exigência do upsert)
         return (
             linhas.select("city", chave, *variaveis, "data_extracao")
             .dropDuplicates(["city", chave])

@@ -1,8 +1,3 @@
-"""Credenciais (lidas uma única vez do .env ou do ambiente) e parâmetros da pipeline.
-
-As credenciais são exigidas só quando usadas: a pipeline precisa do Mongo e do
-Neon, mas o dashboard publicado só precisa do DATABASE_URL (menor privilégio).
-"""
 import os
 from dotenv import load_dotenv
 
